@@ -31,6 +31,8 @@ The Blender Extension source is in `src/sidebar_tab_glide`. Run `python -m ruff 
 
 Build an installable archive with `python tools/build_extension.py`. The archive is written to `dist/` and contains the extension at its installable root.
 
+Check a new Blender build with `python tools/check_blender_contracts.py "<path-to-blender>"`. A factory-startup Blender window opens briefly so the tool can observe the real Sidebar draw, dynamic category enum, native keymaps, registration lifecycle, and other host API surfaces; the JSON report is written under `build/contract-probes/`.
+
 The manifest version is the release version authority. Pushing a matching `vX.Y.Z` tag runs the release workflow and publishes the generated archive to GitHub Releases.
 
 ## License

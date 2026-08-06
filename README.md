@@ -2,6 +2,8 @@
 
 Sidebar Tab Glide extends Blender's native Sidebar shortcut without replacing the Sidebar itself.
 
+<img width="1756" height="1080" alt="stg-demo" src="https://github.com/user-attachments/assets/e8e40324-7249-4f43-aecf-490fc94d2eef" />
+
 - Tap the shortcut to toggle the Sidebar exactly as before.
 - Hold the shortcut until the GPU list appears.
 - The list opens focused on the current Sidebar category.

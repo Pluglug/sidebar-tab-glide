@@ -32,9 +32,7 @@ def _rna_pointer(value):
 
 def _find_region(area, region_type):
     try:
-        return next(
-            (region for region in area.regions if region.type == region_type), None
-        )
+        return next((region for region in area.regions if region.type == region_type), None)
     except ReferenceError:
         return None
 
@@ -173,9 +171,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def owns_window(self, window):
-        return (
-            self._window_pointer != 0 and _rna_pointer(window) == self._window_pointer
-        )
+        return self._window_pointer != 0 and _rna_pointer(window) == self._window_pointer
 
     def _owner_is_live(self):
         try:
@@ -183,18 +179,14 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
                 return False
             if _rna_pointer(self._window.screen) != self._screen_pointer:
                 return False
+            if not any(_rna_pointer(area) == self._area_pointer for area in self._screen.areas):
+                return False
             if not any(
-                _rna_pointer(area) == self._area_pointer for area in self._screen.areas
+                _rna_pointer(region) == self._window_region_pointer for region in self._area.regions
             ):
                 return False
             if not any(
-                _rna_pointer(region) == self._window_region_pointer
-                for region in self._area.regions
-            ):
-                return False
-            if not any(
-                _rna_pointer(region) == self._ui_region_pointer
-                for region in self._area.regions
+                _rna_pointer(region) == self._ui_region_pointer for region in self._area.regions
             ):
                 return False
             return _rna_pointer(self._area.spaces.active) == self._space_pointer
@@ -214,14 +206,9 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
                 return False
             if _rna_pointer(self._area) != self._area_pointer:
                 return False
-            if not any(
-                _rna_pointer(area) == self._area_pointer for area in self._screen.areas
-            ):
+            if not any(_rna_pointer(area) == self._area_pointer for area in self._screen.areas):
                 return False
-            return any(
-                _rna_pointer(space) == self._space_pointer
-                for space in self._area.spaces
-            )
+            return any(_rna_pointer(space) == self._space_pointer for space in self._area.spaces)
         except (AttributeError, ReferenceError, RuntimeError, TypeError):
             return False
 
@@ -233,13 +220,10 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
                 return False
             if _rna_pointer(self._area) != self._area_pointer:
                 return False
-            if not any(
-                _rna_pointer(area) == self._area_pointer for area in self._screen.areas
-            ):
+            if not any(_rna_pointer(area) == self._area_pointer for area in self._screen.areas):
                 return False
             if not any(
-                _rna_pointer(region) == self._ui_region_pointer
-                for region in self._area.regions
+                _rna_pointer(region) == self._ui_region_pointer for region in self._area.regions
             ):
                 return False
             return _rna_pointer(self._area.spaces.active) == self._space_pointer
@@ -308,9 +292,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
                     "INVOKE_DEFAULT",
                     name=REGION_TOGGLE_PIE_MENU,
                 )
-            succeeded = bool(
-                {"FINISHED", "RUNNING_MODAL", "INTERFACE"}.intersection(result)
-            )
+            succeeded = bool({"FINISHED", "RUNNING_MODAL", "INTERFACE"}.intersection(result))
         except (AttributeError, ReferenceError, RuntimeError, TypeError):
             succeeded = False
         finally:
@@ -492,10 +474,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
     def _restore_original_category(self):
         if not self._category_was_mutated:
             return True
-        if (
-            not self._original_category_identifier
-            or not self._stored_category_region_is_live()
-        ):
+        if not self._original_category_identifier or not self._stored_category_region_is_live():
             return False
         try:
             if self._ui_region.is_property_readonly("active_panel_category"):
@@ -506,9 +485,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             return False
 
         self._active_category_identifier = self._original_category_identifier
-        self._active_category_index = self._category_index(
-            self._original_category_identifier
-        )
+        self._active_category_index = self._category_index(self._original_category_identifier)
         self._category_was_mutated = False
         return True
 
@@ -537,9 +514,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         self._categories = categories
         self._original_category_identifier = category_state.active_identifier
         self._active_category_identifier = category_state.active_identifier
-        self._active_category_index = self._category_index(
-            category_state.active_identifier
-        )
+        self._active_category_index = self._category_index(category_state.active_identifier)
         self._hold_active = True
         self._hovered_index = None
         self._hover_preview_pending = False
@@ -673,10 +648,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         if getattr(self, "_terminated", False):
             return {"CANCELLED"}
 
-        if (
-            not self._owner_is_live()
-            or _rna_pointer(context.window) != self._window_pointer
-        ):
+        if not self._owner_is_live() or _rna_pointer(context.window) != self._window_pointer:
             return self._finish(False, restore_state=True)
 
         if event.type == "TIMER":
@@ -768,9 +740,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         if _rna_pointer(bpy.context.region) != self._window_region_pointer:
             return
 
-        visible_end = (
-            self._overlay_geometry.first_index + self._overlay_geometry.visible_count
-        )
+        visible_end = self._overlay_geometry.first_index + self._overlay_geometry.visible_count
         draw_overlay(
             categories=self._categories,
             geometry=self._overlay_geometry,

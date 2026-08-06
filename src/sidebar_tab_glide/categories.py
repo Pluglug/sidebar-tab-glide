@@ -94,9 +94,7 @@ def collect_runtime_sidebar_state(region):
             # identifier containing the item delimiter was split into false
             # candidates.
             return None
-        categories.append(
-            SidebarCategory(identifier=identifier, label=translate(item_name))
-        )
+        categories.append(SidebarCategory(identifier=identifier, label=translate(item_name)))
 
     active_identifier = None
     if len(categories) >= 2:

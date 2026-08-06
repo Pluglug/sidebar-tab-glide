@@ -70,9 +70,7 @@ class SidebarTabGlidePreferences(bpy.types.AddonPreferences):
         layout.separator()
         layout.label(text="Tap the native Sidebar shortcut to toggle it.")
         layout.label(text="Hold and glide over tabs; release on a row to confirm.")
-        layout.label(
-            text="With Region Toggle Pie enabled, drag before Hold to open it."
-        )
+        layout.label(text="With Region Toggle Pie enabled, drag before Hold to open it.")
 
 
 def get_preferences(context):

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+
+.venv/
+.ruff_cache/
+.pytest_cache/
+
+build/
+dist/
+*.zip
+
+.blender-home/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+

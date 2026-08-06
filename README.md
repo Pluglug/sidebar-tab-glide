@@ -25,6 +25,14 @@ Blender exposes `Region.active_panel_category` for selection, but does not expos
 
 - Blender 4.5 or newer
 
+## Development
+
+The Blender Extension source is in `src/sidebar_tab_glide`. Run `python -m ruff format --check .` and `python -m ruff check .` for static checks.
+
+Build an installable archive with `python tools/build_extension.py`. The archive is written to `dist/` and contains the extension at its installable root.
+
+The manifest version is the release version authority. Pushing a matching `vX.Y.Z` tag runs the release workflow and publishes the generated archive to GitHub Releases.
+
 ## License
 
 GPL-3.0-or-later

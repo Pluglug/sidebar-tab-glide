@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "sidebar_tab_glide"
-version = "0.2.0"
+version = "1.0.0"
 name = "Sidebar Tab Glide"
 tagline = "Tap to toggle the Sidebar, or hold and glide to a tab"
 maintainer = "Pluglug"
@@ -9,6 +9,7 @@ type = "add-on"
 
 tags = ["User Interface"]
 blender_version_min = "4.5.0"
+blender_version_max = "6.0.0"
 
 license = [
   "SPDX:GPL-3.0-or-later",

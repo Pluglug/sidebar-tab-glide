@@ -23,7 +23,7 @@ Blender exposes `Region.active_panel_category` for selection, but does not expos
 
 ## Requirements
 
-- Blender 4.5 or newer
+- Blender 4.5 through 5.x
 
 ## Development
 

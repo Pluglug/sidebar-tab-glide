@@ -4,8 +4,8 @@ import bpy
 from bpy.props import BoolProperty, IntProperty
 
 DEFAULT_HOLD_TIME_MS = 200
-DEFAULT_PANEL_WIDTH = 240
-DEFAULT_ROW_HEIGHT = 30
+DEFAULT_PANEL_WIDTH = 120
+DEFAULT_ROW_HEIGHT = 24
 DEFAULT_MAX_VISIBLE_ROWS = 12
 DEFAULT_SWITCH_TABS_ON_HOVER = True
 
@@ -32,8 +32,8 @@ class SidebarTabGlidePreferences(bpy.types.AddonPreferences):
         name="Panel Width",
         description="Width of the tab chooser",
         default=DEFAULT_PANEL_WIDTH,
-        min=120,
-        max=600,
+        min=80,
+        max=400,
         subtype="PIXEL",
     )
     row_height: IntProperty(
@@ -41,7 +41,7 @@ class SidebarTabGlidePreferences(bpy.types.AddonPreferences):
         description="Height of each tab row",
         default=DEFAULT_ROW_HEIGHT,
         min=18,
-        max=80,
+        max=48,
         subtype="PIXEL",
     )
     max_visible_rows: IntProperty(

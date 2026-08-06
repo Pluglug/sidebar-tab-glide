@@ -33,7 +33,7 @@ Build an installable archive with `python tools/build_extension.py`. The archive
 
 Check a new Blender build with `python tools/check_blender_contracts.py "<path-to-blender>"`. A factory-startup Blender window opens briefly so the tool can observe the real Sidebar draw, dynamic category enum, native keymaps, registration lifecycle, and other host API surfaces; the JSON report is written under `build/contract-probes/`.
 
-The manifest version is the release version authority. Pushing a matching `vX.Y.Z` tag runs the release workflow and publishes the generated archive to GitHub Releases.
+The manifest version is the release version authority. Pushing a matching `vX.Y.Z` tag runs the release workflow and publishes the generated archive to GitHub Releases. Release archives use `stg{version}+{UTC build time}_{Git SHA8}_b{minimum Blender major/minor}plus.zip`, so the source identity and minimum compatible Blender version remain visible in the filename.
 
 ## License
 

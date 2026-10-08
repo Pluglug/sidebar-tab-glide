@@ -39,9 +39,10 @@ def make_geometry(
     focus_index,
     first_index,
     margin,
+    header_height=0.0,
 ):
     available_width = max(1.0, region_width - margin * 2.0)
-    available_height = max(row_height, region_height - margin * 2.0)
+    available_height = max(row_height, region_height - margin * 2.0 - header_height)
     panel_width = min(panel_width, available_width)
     rows_that_fit = max(1, int(available_height // row_height))
     visible_count = min(category_count, max_visible_rows, rows_that_fit)
@@ -64,7 +65,7 @@ def make_geometry(
 
     max_left = max(margin, region_width - margin - panel_width)
     left = max(margin, min(left, max_left))
-    max_bottom = max(margin, region_height - margin - height)
+    max_bottom = max(margin, region_height - margin - header_height - height)
     bottom = max(margin, min(top - height, max_bottom))
     top = bottom + height
 
@@ -133,6 +134,8 @@ def draw_overlay(
     ui_scale,
     has_more_before,
     has_more_after,
+    title=None,
+    draw_icon=None,
 ):
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     font_id = 0
@@ -162,6 +165,27 @@ def draw_overlay(
         )
 
         blf.size(font_id, font_size)
+        if title:
+            _draw_rect(
+                shader,
+                geometry.left,
+                geometry.top,
+                geometry.right,
+                geometry.top + geometry.row_height,
+                background,
+            )
+            label = _fit_text(
+                font_id, title, geometry.right - geometry.left - horizontal_padding * 2
+            )
+            text_height = blf.dimensions(font_id, label)[1]
+            blf.color(font_id, *text_normal)
+            blf.position(
+                font_id,
+                geometry.left + horizontal_padding,
+                geometry.top + (geometry.row_height - text_height) * 0.5,
+                0,
+            )
+            blf.draw(font_id, label)
         for display_index in range(geometry.visible_count):
             category_index = geometry.first_index + display_index
             category = categories[category_index]
@@ -198,13 +222,23 @@ def draw_overlay(
                     frame,
                 )
 
+            icon_space = 0
+            if draw_icon:
+                icon_size = geometry.row_height * 0.7
+                draw_icon(
+                    category.icon,
+                    geometry.left + horizontal_padding,
+                    row_bottom + (geometry.row_height - icon_size) * 0.5,
+                    icon_size,
+                )
+                icon_space = icon_size + 6 * ui_scale
             label = _fit_text(
                 font_id,
                 category.label,
-                geometry.right - geometry.left - horizontal_padding * 2,
+                geometry.right - geometry.left - horizontal_padding * 2 - icon_space,
             )
             _text_width, text_height = blf.dimensions(font_id, label)
-            text_x = geometry.left + horizontal_padding
+            text_x = geometry.left + horizontal_padding + icon_space
             text_y = row_bottom + (geometry.row_height - text_height) * 0.5
             blf.color(font_id, *text_color)
             blf.position(font_id, text_x, text_y, 0)

@@ -15,6 +15,12 @@ Sidebar Tab Glide extends Blender's native Sidebar shortcut without replacing th
 
 The extension mirrors active keyboard `wm.context_toggle` items whose data path is `space_data.show_region_ui`, or Blender's corresponding `wm.call_menu_pie` item for `WM_MT_region_toggle_pie`. In the latter case the gesture becomes tap=Sidebar, hold=tab glide, drag=native Pie. It waits for Blender's effective user keymap during startup, so disabled or remapped Sidebar shortcuts are respected. Use **Refresh Native Sidebar Shortcuts** in the extension preferences after editing the native keymap, changing the Region Toggle Pie option, or switching keymap presets.
 
+## Properties Tab Glide
+
+Hold **Ctrl+Alt+N** in any editor to switch tabs in a Properties editor on the same screen. The target is the Properties editor under the pointer, or the one whose edge is closest to the pointer. A blue border identifies the target. The chooser starts at its current tab and displays native tab icons, theme colors, and translated labels. Pinned Properties editors keep their pinned data. Customize the shortcut in the extension preferences.
+
+When several Properties editors are open, **Tab / Shift+Tab** cycles the target while the trigger key is held. Hover previews, release confirms, and **Esc**, right-click, or release outside the list restores the original tab. Switching targets restores the previous target before previewing the next one. A quick tap makes no change. Properties mode shares the Sidebar mode's Hold Time, row height, and Switch Tabs on Hover preferences; its width also accommodates the icons and labels.
+
 ## Supported editors
 
 The default configuration covers 3D View, Graph Editor, Image Editor, Node Editor, Dope Sheet, NLA Editor, Text Editor, Video Sequencer, Movie Clip Editor, and Spreadsheet.

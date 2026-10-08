@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import bpy
 
 OPERATOR_ID = "wm.sidebar_tab_glide"
+PROPERTIES_OPERATOR_ID = "wm.properties_tab_glide"
 SIDEBAR_DATA_PATH = "space_data.show_region_ui"
 REGION_TOGGLE_PIE_MENU = "WM_MT_region_toggle_pie"
 
@@ -188,7 +189,17 @@ def _install_from_user_keyconfig():
         )
         kmi.properties.native_region_pie_on_drag = binding.native_region_pie_on_drag
         _addon_keymaps.append((keymap, kmi))
-    return len(_addon_keymaps)
+    sidebar_count = len(_addon_keymaps)
+    keymap = addon_keyconfig.keymaps.new(name="Window", space_type="EMPTY")
+    kmi = keymap.keymap_items.new(
+        PROPERTIES_OPERATOR_ID,
+        type="N",
+        value="PRESS",
+        ctrl=True,
+        alt=True,
+    )
+    _addon_keymaps.append((keymap, kmi))
+    return sidebar_count
 
 
 def _deferred_register():

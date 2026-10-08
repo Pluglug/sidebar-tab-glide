@@ -9,11 +9,13 @@ from .keymaps import (
 )
 from .operator import WM_OT_sidebar_tab_glide, cancel_active_sessions
 from .preferences import SidebarTabGlidePreferences
+from .properties_operator import WM_OT_properties_tab_glide
 
 _CLASSES = (
     SidebarTabGlidePreferences,
     WM_OT_sidebar_tab_glide_refresh_keymaps,
     WM_OT_sidebar_tab_glide,
+    WM_OT_properties_tab_glide,
 )
 
 

@@ -127,8 +127,8 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
         except (AttributeError, ReferenceError, RuntimeError):
             return False
 
-    def _tag_redraw(self):
-        for area in (self._area, self._target.area):
+    def _tag_redraw(self, *extra_areas):
+        for area in (self._area, self._target.area, *extra_areas):
             try:
                 area.tag_redraw()
             except (ReferenceError, RuntimeError):
@@ -254,6 +254,7 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
     def _cycle_target(self, direction):
         if len(self._targets) < 2:
             return
+        previous_area = self._target.area
         if not self._restore_target(self._target):
             self._draw_error = True
             return
@@ -263,6 +264,8 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
                 self._target_index = index
                 break
         self._wait_for_target_draw()
+        # タブ未変更でも、旧エリアの描画済みの枠は再描画するまで残る。
+        self._tag_redraw(previous_area)
 
     def modal(self, context, event):
         if self._terminated:

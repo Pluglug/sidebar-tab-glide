@@ -83,7 +83,7 @@ class IconTextures:
             finally:
                 bpy.data.images.remove(image)
 
-    def draw(self, name, x, y, size):
+    def draw(self, name, x, y, size, *, alpha=1.0):
         entry = self._textures.get(name, self._textures.get("PROPERTIES"))
         if entry is None:
             return
@@ -98,11 +98,9 @@ class IconTextures:
         shader.bind()
         shader.uniform_sampler("image", texture)
         color = icon_color(name, bpy.context.preferences.themes[0])
-        # IMAGE_COLOR consumes scene-linear color; theme icon colors are sRGB.
-        linear = tuple(
-            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color[:3]
-        )
-        shader.uniform_float("color", (*linear, color[3]))
+        # IMAGE_COLOR multiplies the texture by this display-space color.
+        # Keep theme RGB in sRGB; linearizing it here darkens the UI icons.
+        shader.uniform_float("color", (*color[:3], color[3] * alpha))
         blend = gpu.state.blend_get()
         try:
             # BLF can leave blending disabled after the preceding label.

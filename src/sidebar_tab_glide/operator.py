@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from dataclasses import replace
 from time import perf_counter
 
 import bpy
 from bpy.props import BoolProperty
 
+from . import overlay
 from .categories import collect_runtime_sidebar_state
 from .keymaps import REGION_TOGGLE_PIE_MENU
-from .overlay import draw_overlay, make_geometry
 from .preferences import (
+    DEFAULT_EDGE_SCROLL_SPEED,
     DEFAULT_HOLD_TIME_MS,
+    DEFAULT_LIST_PLACEMENT,
     DEFAULT_MAX_VISIBLE_ROWS,
-    DEFAULT_PANEL_WIDTH,
-    DEFAULT_ROW_HEIGHT,
     DEFAULT_SWITCH_TABS_ON_HOVER,
     get_preferences,
 )
@@ -69,6 +68,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             and region
             and region.type == "WINDOW"
             and space
+            and hasattr(bpy.types.WindowManager, "draw_cursor_add")
             and hasattr(space, "show_region_ui")
             and _find_region(area, "UI") is not None
             and hasattr(type(space), "draw_handler_add")
@@ -80,6 +80,8 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             if session.owns_window(context.window):
                 self.report({"WARNING"}, "Sidebar Tab Glide is already active")
                 return {"CANCELLED"}
+        # A confirmed row from the previous gesture must not linger over this one.
+        overlay.close()
 
         self._window_manager = context.window_manager
         self._window = context.window
@@ -122,23 +124,19 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             0.05,
             float(getattr(prefs, "hold_time_ms", DEFAULT_HOLD_TIME_MS)) / 1000.0,
         )
-        ui_scale = max(0.5, float(context.preferences.system.ui_scale))
-        self._ui_scale = ui_scale
-        self._panel_width = max(
-            80.0,
-            float(getattr(prefs, "panel_width", DEFAULT_PANEL_WIDTH)) * ui_scale,
-        )
-        self._row_height = max(
-            16.0,
-            float(getattr(prefs, "row_height", DEFAULT_ROW_HEIGHT)) * ui_scale,
+        self._prefer_right = (
+            getattr(prefs, "list_placement", DEFAULT_LIST_PLACEMENT) == "CURSOR_RIGHT"
         )
         self._max_visible_rows = max(
             2,
             int(getattr(prefs, "max_visible_rows", DEFAULT_MAX_VISIBLE_ROWS)),
         )
+        self._edge_scroll_seconds = 1.0 / max(
+            1,
+            int(getattr(prefs, "edge_scroll_speed", DEFAULT_EDGE_SCROLL_SPEED)),
+        )
 
         self._timer = None
-        self._draw_handle = None
         self._ui_draw_handle = None
         self._hold_pending = False
         self._hold_pending_since = 0.0
@@ -146,12 +144,18 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         self._hold_active = False
         self._hold_unavailable = False
         self._opened_sidebar = False
-        self._overlay_visible = False
-        self._overlay_draw_seen = False
-        self._overlay_ever_drawn = False
-        self._overlay_geometry = None
-        self._overlay_region_size = None
+        # Layout of the open list (window pixels), the frame count when it last
+        # changed, and the area geometry it was placed in.
+        self._layout = None
+        self._layout_frame = 0
+        self._layout_area_signature = None
+        self._list_handed_off = False
+        # Whether any list of this gesture reached the screen. Placing the
+        # list again (the area changed) starts a new frame count.
+        self._list_ever_drawn = False
         self._categories = ()
+        self._focus_index = None
+        self._original_category_index = None
         self._hovered_index = None
         self._active_category_index = None
         self._active_category_identifier = None
@@ -159,7 +163,9 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         self._category_was_mutated = False
         self._hover_preview_pending = False
         self._mouse_moved_since_overlay = False
-        self._first_visible_index = 0
+        # Edge-row scrolling waits after a wheel scroll until the pointer moves.
+        self._edge_paused = False
+        self._next_edge_scroll_at = None
         self._terminated = False
 
         self._timer = context.window_manager.event_timer_add(
@@ -231,8 +237,18 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             return False
 
     def _tag_redraw(self):
+        # Only for Sidebar visibility, which changes the area layout anyway.
         try:
             self._area.tag_redraw()
+        except (AttributeError, ReferenceError, RuntimeError):
+            pass
+
+    def _tag_sidebar_redraw(self):
+        # A category change only needs the Sidebar itself. Tagging the whole
+        # area would also redraw the main region (the render engine in a
+        # Rendered 3D View).
+        try:
+            self._ui_region.tag_redraw()
         except (AttributeError, ReferenceError, RuntimeError):
             pass
 
@@ -334,21 +350,6 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         except (AttributeError, ReferenceError, RuntimeError, TypeError):
             return None
 
-    def _add_draw_handler(self):
-        if self._draw_handle is not None:
-            return True
-        try:
-            self._draw_handle = self._space_class.draw_handler_add(
-                self._draw_callback,
-                (),
-                "WINDOW",
-                "POST_PIXEL",
-            )
-            return True
-        except (AttributeError, ReferenceError, RuntimeError, TypeError):
-            self._draw_handle = None
-            return False
-
     def _add_ui_draw_witness(self):
         if self._ui_draw_handle is not None:
             return True
@@ -382,50 +383,63 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             return
         self._ui_draw_seen = True
 
-    def _mouse_region_coordinates(self):
+    def _area_signature(self):
         try:
+            area = self._area
             return (
-                float(self._mouse_window_x - self._window_region.x),
-                float(self._mouse_window_y - self._window_region.y),
+                area.x,
+                area.y,
+                area.width,
+                area.height,
+                *(
+                    (region.type, region.x, region.y, region.width, region.height)
+                    for region in area.regions
+                ),
             )
         except (AttributeError, ReferenceError, TypeError):
-            return (0.0, 0.0)
+            return None
 
-    def _rebuild_geometry(self):
+    def _open_list(self):
+        """Place and show the list at the pointer. Returns False when it does not fit."""
+        self._list_ever_drawn = self._list_ever_drawn or overlay.is_drawn()
+        self._layout = None
         if not self._categories or not self._owner_is_live():
-            self._overlay_geometry = None
-            return
-
-        self._overlay_draw_seen = False
-
-        region_width = int(self._window_region.width)
-        region_height = int(self._window_region.height)
-        anchor_x, anchor_y = self._mouse_region_coordinates()
+            return False
         if self._hovered_index is not None:
             focus_index = self._hovered_index
         elif self._active_category_index is not None:
             focus_index = self._active_category_index
         else:
-            focus_index = min(
-                self._first_visible_index,
-                len(self._categories) - 1,
+            focus_index = 0
+        self._focus_index = focus_index
+        try:
+            self._layout = overlay.open_list(
+                self._window,
+                self._area,
+                tuple(category.label for category in self._categories),
+                focus_index,
+                float(self._mouse_window_x),
+                float(self._mouse_window_y),
+                current_index=self._original_category_index,
+                prefer_right=self._prefer_right,
+                max_rows=self._max_visible_rows,
             )
-        margin = max(8.0, 10.0 * self._ui_scale)
-        self._overlay_geometry = make_geometry(
-            region_width=region_width,
-            region_height=region_height,
-            anchor_x=anchor_x,
-            anchor_y=anchor_y,
-            panel_width=self._panel_width,
-            row_height=self._row_height,
-            category_count=len(self._categories),
-            max_visible_rows=self._max_visible_rows,
-            focus_index=focus_index,
-            first_index=self._first_visible_index,
-            margin=margin,
-        )
-        self._first_visible_index = self._overlay_geometry.first_index
-        self._overlay_region_size = (region_width, region_height)
+        except ReferenceError:
+            # The area went away between the liveness check and placement.
+            self._layout = None
+        self._layout_frame = overlay.frames_drawn()
+        self._layout_area_signature = self._area_signature()
+        return self._layout is not None
+
+    def _layout_seen(self):
+        """Whether the current slice of the list has been drawn since it changed."""
+        return self._layout is not None and overlay.frames_drawn() > self._layout_frame
+
+    def _push_list_state(self):
+        if self._layout is None:
+            return
+        highlight = self._hovered_index if self._mouse_moved_since_overlay else self._focus_index
+        overlay.update(self._layout, highlight, float(self._mouse_window_y))
 
     def _begin_hold(self):
         if self._hold_pending or self._hold_active or self._hold_unavailable:
@@ -444,7 +458,8 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
                 self._mark_hold_unavailable()
                 return
         else:
-            self._tag_redraw()
+            # The witness only needs a fresh Sidebar draw.
+            self._tag_sidebar_redraw()
 
     def _restore_opened_sidebar(self):
         if not self._opened_sidebar:
@@ -480,7 +495,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             if self._ui_region.is_property_readonly("active_panel_category"):
                 return False
             self._ui_region.active_panel_category = self._original_category_identifier
-            self._tag_redraw()
+            self._tag_sidebar_redraw()
         except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
             return False
 
@@ -515,22 +530,16 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         self._original_category_identifier = category_state.active_identifier
         self._active_category_identifier = category_state.active_identifier
         self._active_category_index = self._category_index(category_state.active_identifier)
-        self._hold_active = True
+        self._original_category_index = self._active_category_index
         self._hovered_index = None
         self._hover_preview_pending = False
         self._mouse_moved_since_overlay = False
-        self._overlay_draw_seen = False
-        self._overlay_ever_drawn = False
-        self._first_visible_index = 0
 
-        if not self._add_draw_handler():
-            self._hold_active = False
+        # The Sidebar has drawn by now, so the free part of the area is final.
+        if not self._open_list():
             self._mark_hold_unavailable()
             return
-
-        self._overlay_visible = True
-        self._rebuild_geometry()
-        self._tag_redraw()
+        self._hold_active = True
 
     def _process_hold_pending(self):
         if not self._hold_pending:
@@ -546,37 +555,44 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             self._mark_hold_unavailable()
 
     def _scroll(self, direction):
-        if self._overlay_geometry is None:
+        if self._layout is None or not direction:
             return
-        visible_count = self._overlay_geometry.visible_count
-        max_first = max(0, len(self._categories) - visible_count)
-        new_first = max(
-            0,
-            min(max_first, self._first_visible_index + direction),
-        )
-        if new_first == self._first_visible_index:
+        layout = self._layout.scrolled(direction)
+        if layout is self._layout:
             return
-        self._first_visible_index = new_first
-        self._overlay_draw_seen = False
-        if self._overlay_geometry is not None:
-            self._overlay_geometry = replace(
-                self._overlay_geometry,
-                first_index=new_first,
-            )
-        self._update_hover_from_mouse()
+        self._layout = layout
+        # A preview waits until the newly visible rows have been drawn.
+        self._layout_frame = overlay.frames_drawn()
         self._hover_preview_pending = False
-        self._tag_redraw()
+        self._update_hover_from_mouse()
 
     def _update_hover_from_mouse(self):
-        if self._overlay_geometry is None:
+        if self._layout is None:
             return False
-        mouse_x, mouse_y = self._mouse_region_coordinates()
-        category_index = self._overlay_geometry.category_index_at(mouse_x, mouse_y)
-        if category_index != self._hovered_index:
-            self._hovered_index = category_index
-            self._tag_redraw()
-            return True
-        return False
+        category_index = self._layout.row_at(self._mouse_window_x, self._mouse_window_y)
+        changed = category_index != self._hovered_index
+        self._hovered_index = category_index
+        self._push_list_state()
+        return changed
+
+    def _process_edge_scroll(self):
+        """Scroll one row per interval while the pointer rests on an edge row's outer half."""
+        if self._layout is None or not self._mouse_moved_since_overlay or self._edge_paused:
+            self._next_edge_scroll_at = None
+            return
+        direction = self._layout.edge_scroll(self._mouse_window_x, self._mouse_window_y)
+        if not direction:
+            self._next_edge_scroll_at = None
+            return
+        now = perf_counter()
+        if self._next_edge_scroll_at is None:
+            self._next_edge_scroll_at = now + self._edge_scroll_seconds
+        elif now >= self._next_edge_scroll_at:
+            self._scroll(direction)
+            # A stationary pointer cannot emit a new hover event after scrolling.
+            # Preview its new row once the changed slice has reached the screen.
+            self._hover_preview_pending = True
+            self._next_edge_scroll_at = now + self._edge_scroll_seconds
 
     def _apply_identifier(self, identifier):
         if not identifier or not self._region_category_is_writable():
@@ -584,7 +600,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         try:
             with self._override(use_ui_region=True):
                 self._ui_region.active_panel_category = identifier
-            self._tag_redraw()
+            self._tag_sidebar_redraw()
             return True
         except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
             return False
@@ -592,7 +608,7 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
     def _preview_hovered_category(self):
         if not self._hover_preview_pending:
             return
-        if not self._overlay_draw_seen:
+        if not self._layout_seen():
             return
 
         self._hover_preview_pending = False
@@ -612,10 +628,13 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
         self._active_category_index = index
         self._category_was_mutated = identifier != self._original_category_identifier
 
+    def _list_was_shown(self):
+        return self._list_ever_drawn or overlay.is_drawn()
+
     def _request_commit(self):
-        if not self._overlay_ever_drawn:
+        if not self._list_was_shown():
             return self._finish_as_native_tap()
-        if not self._overlay_draw_seen:
+        if not self._layout_seen():
             return self._finish(False, restore_state=True)
         if not self._categories or not self._mouse_moved_since_overlay:
             return self._finish(False, restore_state=True)
@@ -626,19 +645,20 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             return self._finish(False, restore_state=True)
         identifier = self._categories[index].identifier
 
-        self._overlay_visible = False
-        self._tag_redraw()
         if self._apply_identifier(identifier):
             self._active_category_identifier = identifier
             self._active_category_index = index
             self._category_was_mutated = False
+            # The confirmed row stays briefly after this operator ends.
+            overlay.close(confirmed=index)
+            self._list_handed_off = True
             return self._finish(True)
 
         self.report({"WARNING"}, "Sidebar tab is no longer available")
         return self._finish(False, restore_state=True)
 
     def _finish_as_native_tap(self):
-        self._overlay_visible = False
+        overlay.close()
         self._hold_active = False
         self._restore_cancelled_state()
         succeeded = self._invoke_native_sidebar_toggle()
@@ -663,14 +683,13 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             self._process_hold_pending()
 
             if self._hold_active:
-                current_size = (
-                    int(self._window_region.width),
-                    int(self._window_region.height),
-                )
-                if current_size != self._overlay_region_size:
-                    self._rebuild_geometry()
+                if self._area_signature() != self._layout_area_signature:
+                    # The area or its regions moved; place the list again.
+                    if not self._open_list():
+                        return self._finish(False, restore_state=True)
+                    self._update_hover_from_mouse()
                 self._preview_hovered_category()
-                self._tag_redraw()
+                self._process_edge_scroll()
             # bpy.types.Event does not expose which timer emitted a TIMER
             # event. Time checks make processing idempotent; pass the event on
             # so unrelated modal timers in this window are not starved.
@@ -696,14 +715,22 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
             return self._handoff_native_region_toggle_pie(event)
 
         if self._hold_active and event.type == "MOUSEMOVE":
+            if not self._list_was_shown():
+                # Blender runs paint cursors only while the pointer is over a
+                # region. Let the move through so the list can appear, and do
+                # not pick rows that were never shown.
+                return {"PASS_THROUGH"}
             self._mouse_moved_since_overlay = True
+            self._edge_paused = False
             self._update_hover_from_mouse()
             self._hover_preview_pending = True
             self._preview_hovered_category()
+            self._process_edge_scroll()
             return {"RUNNING_MODAL"}
 
         if self._hold_active and event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"}:
             self._mouse_moved_since_overlay = True
+            self._edge_paused = True
             self._scroll(-1 if event.type == "WHEELUPMOUSE" else 1)
             return {"RUNNING_MODAL"}
 
@@ -730,39 +757,12 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
 
         return {"RUNNING_MODAL"}
 
-    def _draw_callback(self):
-        if not self._overlay_visible or self._overlay_geometry is None:
-            return
-        if not self._owner_is_live():
-            return
-        if _rna_pointer(bpy.context.area) != self._area_pointer:
-            return
-        if _rna_pointer(bpy.context.region) != self._window_region_pointer:
-            return
-
-        visible_end = self._overlay_geometry.first_index + self._overlay_geometry.visible_count
-        draw_overlay(
-            categories=self._categories,
-            geometry=self._overlay_geometry,
-            hovered_index=self._hovered_index,
-            active_index=self._active_category_index,
-            ui_scale=self._ui_scale,
-            has_more_before=self._overlay_geometry.first_index > 0,
-            has_more_after=visible_end < len(self._categories),
-        )
-        self._overlay_draw_seen = True
-        self._overlay_ever_drawn = True
-
     def _cleanup(self):
         self._remove_ui_draw_witness()
 
-        draw_handle = getattr(self, "_draw_handle", None)
-        if draw_handle is not None:
-            try:
-                self._space_class.draw_handler_remove(draw_handle, "WINDOW")
-            except (AttributeError, ReferenceError, RuntimeError, TypeError):
-                pass
-            self._draw_handle = None
+        if not getattr(self, "_list_handed_off", False):
+            overlay.close()
+        self._layout = None
 
         timer = getattr(self, "_timer", None)
         if timer is not None:
@@ -772,8 +772,6 @@ class WM_OT_sidebar_tab_glide(bpy.types.Operator):
                 pass
             self._timer = None
 
-        self._overlay_visible = False
-        self._tag_redraw()
         _session_remove(self)
 
     def _finish(self, succeeded, *, restore_state=False):

@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from dataclasses import replace
 from time import perf_counter
 
-import blf
 import bpy
 import gpu
 
-from .icons import IconTextures
+from . import overlay
 from .operator import (
     _ACTIVE_SESSIONS,
     _TIMER_INTERVAL,
@@ -15,16 +13,16 @@ from .operator import (
     _rna_pointer,
     _session_remove,
 )
-from .overlay import _draw_border, draw_overlay, make_geometry
 from .preferences import (
+    DEFAULT_EDGE_SCROLL_SPEED,
     DEFAULT_HOLD_TIME_MS,
+    DEFAULT_LIST_PLACEMENT,
     DEFAULT_MAX_VISIBLE_ROWS,
-    DEFAULT_PANEL_WIDTH,
-    DEFAULT_ROW_HEIGHT,
     DEFAULT_SWITCH_TABS_ON_HOVER,
     get_preferences,
 )
 from .properties import collect_properties_tabs, collect_properties_targets
+from .rounded_rect import draw_rounded_rect
 
 
 class WM_OT_properties_tab_glide(bpy.types.Operator):
@@ -57,6 +55,7 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
             self.report({"INFO"}, "No Properties editor in this screen")
             return {"CANCELLED"}
 
+        overlay.close()
         self._window_manager = context.window_manager
         self._window = context.window
         self._screen = context.screen
@@ -77,28 +76,31 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
         self._visible = False
         self._pending_since = None
         self._target_draw_seen = False
-        self._draw_seen = False
         self._draw_error = False
         self._moved = False
         self._tabs = ()
         self._active_identifier = None
         self._hovered = None
         self._geometry = None
-        self._first_index = 0
         self._region_size = None
-        self._draw_handle = None
         self._target_draw_handle = None
         self._timer = None
-        self._icons = IconTextures()
+        self._layout_frame = 0
+        self._list_handed_off = False
+        self._edge_paused = False
+        self._next_edge_scroll_at = None
 
         prefs = get_preferences(context)
         self._hold_seconds = getattr(prefs, "hold_time_ms", DEFAULT_HOLD_TIME_MS) / 1000
         self._switch_on_hover = getattr(prefs, "switch_tabs_on_hover", DEFAULT_SWITCH_TABS_ON_HOVER)
         self._ui_scale = max(0.5, context.preferences.system.ui_scale)
-        self._minimum_width = getattr(prefs, "panel_width", DEFAULT_PANEL_WIDTH) * self._ui_scale
-        self._row_height = getattr(prefs, "row_height", DEFAULT_ROW_HEIGHT) * self._ui_scale
+        self._prefer_right = (
+            getattr(prefs, "list_placement", DEFAULT_LIST_PLACEMENT) == "CURSOR_RIGHT"
+        )
+        self._edge_scroll_seconds = 1.0 / max(
+            2, getattr(prefs, "edge_scroll_speed", DEFAULT_EDGE_SCROLL_SPEED)
+        )
         self._max_rows = getattr(prefs, "max_visible_rows", DEFAULT_MAX_VISIBLE_ROWS)
-        self._panel_width = self._minimum_width
         try:
             self._timer = self._window_manager.event_timer_add(_TIMER_INTERVAL, window=self._window)
             context.window_manager.modal_handler_add(self)
@@ -128,7 +130,7 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
             return False
 
     def _tag_redraw(self, *extra_areas):
-        for area in (self._area, self._target.area, *extra_areas):
+        for area in (self._target.area, *extra_areas):
             try:
                 area.tag_redraw()
             except (ReferenceError, RuntimeError):
@@ -150,12 +152,6 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
     def _begin_hold(self):
         self._hold_started = True
         try:
-            self._draw_handle = self._space_class.draw_handler_add(
-                self._draw_overlay,
-                (),
-                "WINDOW",
-                "POST_PIXEL",
-            )
             self._target_draw_handle = bpy.types.SpaceProperties.draw_handler_add(
                 self._draw_target,
                 (),
@@ -167,12 +163,14 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
             self._draw_error = True
 
     def _wait_for_target_draw(self):
+        overlay.close()
+        self._edge_paused = False
+        self._next_edge_scroll_at = None
         self._visible = False
         self._tabs = ()
         self._geometry = None
         self._hovered = None
         self._moved = False
-        self._draw_seen = False
         self._target_draw_seen = False
         self._pending_since = perf_counter()
         self._anchor_x, self._anchor_y = self._mouse_x, self._mouse_y
@@ -191,47 +189,83 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
             return
         self._tabs, self._active_identifier = snapshot
         self._target.original_context = self._active_identifier
-        self._first_index = 0
-        self._icons.prepare(tab.icon for tab in self._tabs)
-        blf.size(0, max(10, round(13 * self._ui_scale)))
-        text_width = max(blf.dimensions(0, tab.label)[0] for tab in self._tabs)
-        self._panel_width = max(
-            self._minimum_width,
-            text_width + 48 * self._ui_scale,
-            blf.dimensions(0, self._title())[0] + 24 * self._ui_scale,
-        )
         self._pending_since = None
         self._visible = True
         self._rebuild_geometry()
         self._tag_redraw()
 
+    def _area_signature(self):
+        return (
+            self._area.x,
+            self._area.y,
+            self._area.width,
+            self._area.height,
+            *((r.type, r.x, r.y, r.width, r.height) for r in self._area.regions),
+        )
+
     def _rebuild_geometry(self):
         focus = next(
             (i for i, tab in enumerate(self._tabs) if tab.identifier == self._active_identifier), 0
         )
-        self._geometry = make_geometry(
-            region_width=self._region.width,
-            region_height=self._region.height,
-            anchor_x=self._anchor_x - self._region.x,
-            anchor_y=self._anchor_y - self._region.y,
-            panel_width=self._panel_width,
-            row_height=self._row_height,
-            category_count=len(self._tabs),
-            max_visible_rows=self._max_rows,
-            focus_index=focus,
-            first_index=self._first_index,
-            margin=10 * self._ui_scale,
-            header_height=self._row_height,
+        current = next(
+            (
+                i
+                for i, tab in enumerate(self._tabs)
+                if tab.identifier == self._target.original_context
+            ),
+            None,
         )
-        self._first_index = self._geometry.first_index
-        self._region_size = (self._region.width, self._region.height)
-        self._draw_seen = False
+        self._geometry = overlay.open_list(
+            self._window,
+            self._area,
+            tuple(tab.label for tab in self._tabs),
+            focus,
+            self._anchor_x,
+            self._anchor_y,
+            current_index=current,
+            prefer_right=self._prefer_right,
+            max_rows=self._max_rows,
+            icons=tuple(tab.icon for tab in self._tabs),
+            title=self._title(),
+        )
+        self._layout_frame = overlay.frames_drawn()
+        self._region_size = self._area_signature()
+        if self._geometry is None:
+            self._draw_error = True
+
+    @property
+    def _draw_seen(self):
+        return self._geometry is not None and overlay.frames_drawn() > self._layout_frame
 
     def _update_hover(self):
-        self._hovered = self._geometry.category_index_at(
-            self._mouse_x - self._region.x,
-            self._mouse_y - self._region.y,
-        )
+        if self._geometry is None:
+            self._hovered = None
+            return
+        self._hovered = self._geometry.row_at(self._mouse_x, self._mouse_y)
+        overlay.update(self._geometry, self._hovered, self._mouse_y)
+
+    def _scroll(self, direction):
+        layout = self._geometry.scrolled(direction)
+        if layout is self._geometry:
+            return
+        self._geometry = layout
+        self._layout_frame = overlay.frames_drawn()
+        self._update_hover()
+
+    def _process_edge_scroll(self):
+        if not self._moved or self._edge_paused or not self._draw_seen:
+            self._next_edge_scroll_at = None
+            return
+        direction = self._geometry.edge_scroll(self._mouse_x, self._mouse_y)
+        if not direction:
+            self._next_edge_scroll_at = None
+            return
+        now = perf_counter()
+        if self._next_edge_scroll_at is None:
+            self._next_edge_scroll_at = now + self._edge_scroll_seconds
+        elif now >= self._next_edge_scroll_at:
+            self._scroll(direction)
+            self._next_edge_scroll_at = now + self._edge_scroll_seconds
 
     def _apply_tab(self, identifier):
         if not self._target.is_live(self._screen):
@@ -291,10 +325,12 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
                     self.report({"WARNING"}, "Properties tabs are not ready")
                     return self._finish(False)
             if self._visible:
-                if self._region_size != (self._region.width, self._region.height):
+                if self._region_size != self._area_signature():
                     self._rebuild_geometry()
+                    if self._moved:
+                        self._update_hover()
                 self._preview()
-                self._tag_redraw()
+                self._process_edge_scroll()
             return {"PASS_THROUGH"}
 
         self._mouse_x, self._mouse_y = event.mouse_x, event.mouse_y
@@ -309,59 +345,27 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
             succeeded = self._apply_tab(self._tabs[self._hovered].identifier)
             if succeeded:
                 self._target.mutated = False
+                overlay.close(confirmed=self._hovered)
+                self._list_handed_off = True
             return self._finish(succeeded)
         if self._hold_started and event.type == "TAB" and event.value == "PRESS":
             self._cycle_target(-1 if event.shift else 1)
             return {"RUNNING_MODAL"}
         if self._visible:
             if event.type == "MOUSEMOVE":
+                if not self._draw_seen:
+                    # Paint cursors need a real region under the pointer first.
+                    return {"PASS_THROUGH"}
                 self._moved = True
+                self._edge_paused = False
                 self._update_hover()
                 self._preview()
+                self._process_edge_scroll()
             elif event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"}:
-                direction = -1 if event.type == "WHEELUPMOUSE" else 1
-                max_first = len(self._tabs) - self._geometry.visible_count
-                self._first_index = min(max_first, max(0, self._first_index + direction))
-                self._geometry = replace(self._geometry, first_index=self._first_index)
-                self._draw_seen = False
+                self._edge_paused = True
                 self._moved = True
-                self._update_hover()
-            self._tag_redraw()
+                self._scroll(-1 if event.type == "WHEELUPMOUSE" else 1)
         return {"RUNNING_MODAL"}
-
-    def _draw_overlay(self):
-        if (
-            not self._visible
-            or not self._owner_is_live()
-            or _rna_pointer(bpy.context.window) != self._window_pointer
-            or _rna_pointer(bpy.context.area) != self._area_pointer
-            or _rna_pointer(bpy.context.region) != self._region_pointer
-        ):
-            return
-        try:
-            active = next(
-                (
-                    i
-                    for i, tab in enumerate(self._tabs)
-                    if tab.identifier == self._active_identifier
-                ),
-                None,
-            )
-            end = self._geometry.first_index + self._geometry.visible_count
-            draw_overlay(
-                categories=self._tabs,
-                geometry=self._geometry,
-                hovered_index=self._hovered,
-                active_index=active,
-                ui_scale=self._ui_scale,
-                has_more_before=self._geometry.first_index > 0,
-                has_more_after=end < len(self._tabs),
-                title=self._title(),
-                draw_icon=self._icons.draw,
-            )
-            self._draw_seen = True
-        except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
-            self._draw_error = True
 
     def _draw_target(self):
         if (
@@ -375,16 +379,16 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
         blend = gpu.state.blend_get()
         try:
             gpu.state.blend_set("ALPHA")
-            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
             region = bpy.context.region
-            _draw_border(
-                shader,
+            draw_rounded_rect(
                 1,
-                1,
-                region.width - 1,
                 region.height - 1,
-                2 * self._ui_scale,
-                (0.35, 0.65, 1.0, 0.9),
+                region.width - 2,
+                region.height - 2,
+                0,
+                top_color=(0, 0, 0, 0),
+                outline_color=(0.35, 0.65, 1.0, 0.9),
+                outline_width=2 * self._ui_scale,
             )
         except (AttributeError, ReferenceError, RuntimeError, TypeError, ValueError):
             self._draw_error = True
@@ -392,23 +396,20 @@ class WM_OT_properties_tab_glide(bpy.types.Operator):
             gpu.state.blend_set(blend)
 
     def _cleanup(self):
-        for handle, space_class in (
-            (self._draw_handle, self._space_class),
-            (self._target_draw_handle, bpy.types.SpaceProperties),
-        ):
-            if handle is not None:
-                try:
-                    space_class.draw_handler_remove(handle, "WINDOW")
-                except (ReferenceError, RuntimeError, ValueError):
-                    pass
-        self._draw_handle = self._target_draw_handle = None
+        if not self._list_handed_off:
+            overlay.close()
+        if self._target_draw_handle is not None:
+            try:
+                bpy.types.SpaceProperties.draw_handler_remove(self._target_draw_handle, "WINDOW")
+            except (ReferenceError, RuntimeError, ValueError):
+                pass
+        self._target_draw_handle = None
         if self._timer is not None:
             try:
                 self._window_manager.event_timer_remove(self._timer)
             except (ReferenceError, RuntimeError, ValueError):
                 pass
             self._timer = None
-        self._icons.clear()
         self._visible = False
         self._tag_redraw()
         _session_remove(self)

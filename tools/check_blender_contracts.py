@@ -39,6 +39,7 @@ def _bounded_message(value: object, limit: int = 600) -> str:
 
 def _run_blender_child(output_path: Path) -> int:
     import bpy
+    import gpu
 
     if str(SOURCE_ROOT) not in sys.path:
         sys.path.insert(0, str(SOURCE_ROOT))
@@ -46,6 +47,7 @@ def _run_blender_child(output_path: Path) -> int:
     addon = importlib.import_module("sidebar_tab_glide")
     categories_module = importlib.import_module("sidebar_tab_glide.categories")
     keymaps_module = importlib.import_module("sidebar_tab_glide.keymaps")
+    rounded_rect_module = importlib.import_module("sidebar_tab_glide.rounded_rect")
 
     class ProbeSession:
         def __init__(self):
@@ -71,6 +73,7 @@ def _run_blender_child(output_path: Path) -> int:
             self.finished = False
             self.draw_seen = False
             self.draw_error_type = None
+            self.rounded_rect_drawn = None
             self.addon_registered = False
             self.draw_handle = None
             self.window = None
@@ -163,6 +166,13 @@ def _run_blender_child(output_path: Path) -> int:
                 "view3d_draw_handler": callable(
                     getattr(bpy.types.SpaceView3D, "draw_handler_add", None)
                 ),
+                "window_manager_paint_cursor": callable(
+                    getattr(bpy.types.WindowManager, "draw_cursor_add", None)
+                )
+                and callable(getattr(bpy.types.WindowManager, "draw_cursor_remove", None)),
+                "gpu_shader_create_info": hasattr(gpu.types, "GPUShaderCreateInfo")
+                and hasattr(gpu.types, "GPUStageInterfaceInfo")
+                and callable(getattr(gpu.shader, "create_from_info", None)),
             }
             self.report["facts"]["host_surface"] = host_surface
             required_host_surface = (
@@ -173,6 +183,8 @@ def _run_blender_child(output_path: Path) -> int:
                 "call_menu_pie_operator",
                 "enum_item_name",
                 "view3d_draw_handler",
+                "window_manager_paint_cursor",
+                "gpu_shader_create_info",
             )
             self.add_check(
                 "required_host_surface",
@@ -199,12 +211,19 @@ def _run_blender_child(output_path: Path) -> int:
                     return
                 if int(context.region.as_pointer()) != self.window_region_pointer:
                     return
+                if self.rounded_rect_drawn is None:
+                    # Build the overlay's SDF shader inside a real draw context.
+                    rounded_rect_module.draw_rounded_rect(
+                        0.0, 8.0, 8.0, 8.0, 2.0, top_color=(0.0, 0.0, 0.0, 0.0)
+                    )
+                    self.rounded_rect_drawn = rounded_rect_module._shader is not None
                 self.draw_seen = True
             except (AttributeError, ReferenceError, RuntimeError, TypeError) as exc:
                 self.draw_error_type = type(exc).__name__
 
         def probe_draw_contracts(self) -> None:
             self.add_check("fresh_view3d_draw", self.draw_seen)
+            self.add_check("rounded_rect_shader", bool(self.rounded_rect_drawn))
             if self.draw_error_type:
                 self.add_check("draw_callback", False, self.draw_error_type)
 

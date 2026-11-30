@@ -2,6 +2,7 @@
 
 import bpy
 
+from . import overlay, rounded_rect
 from .keymaps import (
     WM_OT_sidebar_tab_glide_refresh_keymaps,
     register_keymaps,
@@ -22,6 +23,8 @@ _CLASSES = (
 def register():
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
+    rounded_rect.register()
+    overlay.register()
     if not bpy.app.background:
         # Blender constructs the effective user keyconfig after loading
         # add-ons during startup. Defer discovery until the event loop begins.
@@ -30,6 +33,8 @@ def register():
 
 def unregister():
     cancel_active_sessions()
+    overlay.unregister()
+    rounded_rect.unregister()
     if not bpy.app.background:
         unregister_keymaps()
     for cls in reversed(_CLASSES):
